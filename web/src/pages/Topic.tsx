@@ -25,11 +25,12 @@ export function TopicPage() {
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [linking, setLinking] = useState<LinkRelation | null>(null);
   const [linkError, setLinkError] = useState<string | null>(null);
-  const [linkNote, setLinkNote] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null); // how a tie turned out, when it needs saying
+  const [watching, setWatching] = useState<number[]>([]); // strings this visitor just tied and is waiting on
   const [appeal, setAppeal] = useState<Tie | null>(null); // kept whole, so the result still shows once the string is gone
   const [draft, setDraft] = useState<{ from: BoardCard; to: BoardCard } | null>(null); // a string dragged between two cards
   const appealId = appeal?.edgeId ?? null;
-  const openAppeal = (edgeId: number) => setAppeal(ties.find((t) => t.edgeId === edgeId) ?? null);
+  const openAppeal = (edgeId: number) => setAppeal(ties.find((t) => t.edgeId === edgeId && t.status === "verified") ?? null);
   const [version, setVersion] = useState(0); // bumped when a string is added, so the panel refetches
 
   const visible = useMemo(() => (data?.cards ?? []).filter((c) => c.kind === "theory" || show[c.kind]), [data, show]);
@@ -44,8 +45,33 @@ export function TopicPage() {
   // Every string described by the titles of the cards it joins; the fact is always the `from` end.
   const ties = useMemo(() => {
     const title = new Map((data?.cards ?? []).map((c) => [c.id, c.title]));
-    return (data?.edges ?? []).map((e): Tie => ({ edgeId: e.id, fromId: e.from, toId: e.to, factTitle: title.get(e.from) ?? "A fact", cardTitle: title.get(e.to) ?? "a card", relation: e.relation, appealed: e.appealed }));
+    return (data?.edges ?? []).map((e): Tie => ({ edgeId: e.id, fromId: e.from, toId: e.to, factTitle: title.get(e.from) ?? "A fact", cardTitle: title.get(e.to) ?? "a card", relation: e.relation, appealed: e.appealed, status: e.status }));
   }, [data]);
+
+  // While the server is still verifying a string, keep asking how it went.
+  const anyPending = !!data?.edges.some((e) => e.status === "pending");
+  useEffect(() => {
+    if (!anyPending) return;
+    const timer = setInterval(reload, 1500);
+    return () => clearInterval(timer);
+  }, [anyPending, reload]);
+
+  // Tell the visitor what became of the strings they tied: a rejected one has disappeared from the board.
+  useEffect(() => {
+    if (!data || !watching.length) return;
+    const byId = new Map(data.edges.map((e) => [e.id, e]));
+    const done = watching.filter((id) => byId.get(id)?.status !== "pending");
+    if (!done.length) return;
+    setWatching((w) => w.filter((id) => !done.includes(id)));
+    for (const id of done) {
+      if (byId.get(id)?.status === "in_review") setNotice("That tie passed the first check and is waiting for a reviewer.");
+      else if (!byId.has(id)) {
+        api.get<{ status: string; rationale: string }>(`/v1/edges/${id}`)
+          .then((r) => { if (r.status === "rejected") setNotice(`That tie didn't pass verification: ${r.rationale}`); })
+          .catch(() => {});
+      }
+    }
+  }, [data, watching]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -74,11 +100,15 @@ export function TopicPage() {
     }
     if (!candidates?.has(id)) return;
     try {
-      const res = await api.post<{ status: string }>(`/v1/cards/${selectedId}/links`, { cardId: id, relation: linking });
-      setLinkNote(res.status === "in_review" ? "That tie passed the first check and is waiting for a reviewer before it appears." : null);
-      setLinking(null); setLinkError(null); setVersion((v) => v + 1);
-      reload();
+      const res = await api.post<{ id: number }>(`/v1/cards/${selectedId}/links`, { cardId: id, relation: linking });
+      tieStarted(res.id);
+      setLinking(null); setLinkError(null);
     } catch (err) { setLinkError((err as Error).message); }
+  };
+  // The string is on the board at once, dashed and pulsing, until verification settles.
+  const tieStarted = (edgeId: number) => {
+    setNotice(null); setWatching((w) => [...w, edgeId]); setVersion((v) => v + 1);
+    reload();
   };
   const onVote = async (cardId: number, value: 1 | -1 | 0) => {
     try { await api.put(`/v1/cards/${cardId}/vote`, { value }); reload(); } catch { /* the counts simply stay as they were */ }
@@ -88,7 +118,7 @@ export function TopicPage() {
     if (from && to) { setAppeal(null); setLinking(null); setDraft({ from, to }); }
   };
   const startLinking = (r: LinkRelation | null) => {
-    setLinking(r); setLinkError(null); setLinkNote(null);
+    setLinking(r); setLinkError(null); setNotice(null);
     if (r) setShow((s) => ({ ...s, fact: true })); // facts must be on screen to be picked
   };
 
@@ -145,11 +175,12 @@ export function TopicPage() {
                   </aside>
                 )}
                 {selectedId && (
-                  <CardPanel id={selectedId} version={version} linking={linking} onLinking={startLinking} linkError={linkError} linkNote={linkNote} ties={ties.filter((t) => t.fromId === selectedId || t.toId === selectedId)} appealId={appealId} onAppeal={openAppeal}
+                  <CardPanel id={selectedId} version={version} linking={linking} onLinking={startLinking} linkError={linkError} ties={ties.filter((t) => t.fromId === selectedId || t.toId === selectedId)} appealId={appealId} onAppeal={openAppeal}
                     onChanged={reload} onClose={() => { setSelectedId(null); setLinking(null); }} />
                 )}
                 {draft && <TiePanel key={`${draft.from.id}-${draft.to.id}`} from={draft.from} to={draft.to} onClose={() => setDraft(null)}
-                  onDone={(note) => { setDraft(null); setLinkNote(note); setVersion((v) => v + 1); reload(); }} />}
+                  onDone={(edgeId) => { setDraft(null); tieStarted(edgeId); }} />}
+                {notice && <aside className="glass hud-card hud-appeal" role="status"><button className="hud-close" onClick={() => setNotice(null)} aria-label="Dismiss">×</button><p className="hud-desc">{notice}</p></aside>}
                 {appeal && user && <AppealPanel key={appeal.edgeId} tie={appeal} onDone={reload} onClose={() => setAppeal(null)} />}
                 {appeal && !user && <aside className="glass hud-card"><p className="muted"><Link to="/signin">Sign in</Link> to appeal a connection.</p></aside>}
               </div>

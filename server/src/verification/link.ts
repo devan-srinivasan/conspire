@@ -22,6 +22,15 @@ const appealHistory: LinkTier = (db, { factId, cardId }) => {
 /** Cheap checks run in order; add new deterministic tiers here. */
 const deterministicTiers: LinkTier[] = [appealHistory];
 
+/** Run the cheap tiers only. A verdict here refuses a tie instantly, without waiting for a model. */
+export function deterministicCheck(db: DB, link: LinkCheck): VerificationOutcome | null {
+  for (const tier of deterministicTiers) {
+    const verdict = tier(db, link);
+    if (verdict) return verdict;
+  }
+  return null;
+}
+
 /**
  * Tiered check of a proposed tie, before it reaches the board:
  *   tier 0  deterministic rules above (no model)
@@ -29,10 +38,8 @@ const deterministicTiers: LinkTier[] = [appealHistory];
  * Later tiers (LLM judge, human review) follow the same shape: return a verdict, or `escalate: true` to go up a tier.
  */
 export async function verifyLink(db: DB, link: LinkCheck, verifier: Verifier = approveAllVerifier): Promise<VerificationOutcome> {
-  for (const tier of deterministicTiers) {
-    const verdict = tier(db, link);
-    if (verdict) return verdict;
-  }
+  const early = deterministicCheck(db, link);
+  if (early) return early;
   const get = db.prepare("SELECT title, summary FROM cards WHERE id = ?");
   const fact = get.get(link.factId) as { title: string; summary: string };
   const card = get.get(link.cardId) as { title: string; summary: string };

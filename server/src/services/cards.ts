@@ -25,7 +25,6 @@ export interface NewCard {
   eventAt?: string;
   body?: object;
   source?: SourceInput;
-  tiedTo?: { cardId: number; relation: "supports" | "contradicts" | "related" }[];
 }
 
 const normalizeUrl = (raw: string) => {
@@ -38,6 +37,14 @@ const normalizeUrl = (raw: string) => {
 export async function addSource(db: DB, claimId: number, userId: number | null, input: SourceInput, verifier?: Verifier) {
   if (input.documentId && !ownsDocument(db, input.documentId, userId)) throw new HttpError(400, "Upload the PDF again before citing it");
   const url = normalizeUrl(input.url);
+  // Citing the same page twice is refused, and says so when the first citation is still being checked.
+  const dup = db
+    .prepare(
+      `SELECT EXISTS (SELECT 1 FROM verifications v WHERE v.claim_source_id = cs.id) AS checked
+       FROM claim_sources cs JOIN sources s ON s.id = cs.source_id WHERE cs.claim_id = ? AND s.url = ?`,
+    )
+    .get(claimId, url) as { checked: number } | undefined;
+  if (dup) throw new HttpError(409, dup.checked ? "That source is already cited on this card" : "That source is already being checked on this card");
   const domain = new URL(url).hostname.replace(/^www\./, "");
   db.prepare("INSERT OR IGNORE INTO sources (url, domain, title) VALUES (?, ?, ?)").run(url, domain, input.title ?? "");
   const source = db.prepare("SELECT id FROM sources WHERE url = ?").get(url) as { id: number };
@@ -58,11 +65,6 @@ export async function createCard(db: DB, card: NewCard, verifier?: Verifier) {
       .run(cardId, card.title, assessSeverity(card.title));
     db.prepare("INSERT INTO card_topics (topic_id, card_id) VALUES (?, ?)").run(card.topicId, cardId);
     db.prepare("UPDATE topics SET updated_at = CURRENT_TIMESTAMP WHERE id = ?").run(card.topicId);
-    for (const tie of card.tiedTo ?? []) {
-      db.prepare("INSERT OR IGNORE INTO edges (from_card_id, to_card_id, relation, created_by) VALUES (?, ?, ?, ?)").run(
-        cardId, tie.cardId, tie.relation, card.userId,
-      );
-    }
     return { cardId: Number(cardId), claimId: Number(claimId) };
   });
   const ids = insert();

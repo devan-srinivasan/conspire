@@ -15,7 +15,8 @@ export function openDb(path = config.dbPath): DB {
   db.exec(readFileSync(fileURLToPath(new URL("./schema.sql", import.meta.url)), "utf8"));
   // Older dev databases predate these columns.
   addColumn(db, "users", "email_verified_at", "TEXT");
-  addColumn(db, "edges", "status", "TEXT NOT NULL DEFAULT 'verified'");
+  addColumn(db, "edges", "status", "TEXT NOT NULL DEFAULT 'verified'"); // pending | verified | in_review | rejected
+  addColumn(db, "edges", "rationale", "TEXT NOT NULL DEFAULT ''");
   addColumn(db, "claim_sources", "document_id", "INTEGER REFERENCES documents(id)");
   db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_users_email ON users(email COLLATE NOCASE)");
   return db;

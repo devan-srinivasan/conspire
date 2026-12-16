@@ -1,3 +1,4 @@
+import { config } from "./config.js";
 import assert from "node:assert/strict";
 import type { Server } from "node:http";
 import { after, before, test } from "node:test";
@@ -104,6 +105,19 @@ test("PDFs are validated, must be cited with their origin link, and are served a
   assert.equal(file.headers.get("content-type"), "application/pdf");
 });
 
+/** Make the placeholder verifier slow, so a tie can be caught while it is still pending. */
+const slowVerifier = (ms: number) => { config.placeholderLatencyMs = ms; return () => { config.placeholderLatencyMs = 0; }; };
+
+/** Ties verify in the background; wait until none of the topic's strings is pending. */
+async function settled(slug: string) {
+  for (let i = 0; i < 50; i++) {
+    const topic = await (await call(`/api/v1/topics/${slug}`)).json();
+    if (!topic.edges.some((e: any) => e.status === "pending")) return topic;
+    await new Promise((r) => setTimeout(r, 20));
+  }
+  throw new Error("ties never settled");
+}
+
 test("only facts can be tied as evidence, once, within the same topic", async () => {
   const t = await (await call("/api/v1/topics", { method: "POST", json: { title: "Link topic" } })).json();
   const add = async (kind: string, title: string) =>
@@ -112,10 +126,19 @@ test("only facts can be tied as evidence, once, within the same topic", async ()
   const link = (to: number, cardId: number, relation = "contradicts") => call(`/api/v1/cards/${to}/links`, { method: "POST", json: { cardId, relation } });
   assert.equal((await link(theory, event)).status, 400); // events can't be evidence
   assert.equal((await link(theory, theory)).status, 400);
-  assert.equal((await link(theory, fact)).status, 201);
-  assert.equal((await link(theory, fact)).status, 409);
-  const topic = await (await call(`/api/v1/topics/${t.slug}`)).json();
+  const restore = slowVerifier(150);
+  const first = await link(theory, fact);
+  assert.equal(first.status, 202); // accepted: the string is pending while it is verified
+  const { id: edgeId } = await first.json();
+  const dup = await link(theory, fact); // a second attempt while the first is still being checked
+  assert.equal(dup.status, 409);
+  assert.match((await dup.json()).error, /already being checked/);
+  restore();
+  const topic = await settled(t.slug);
   assert.equal(topic.edges.length, 1);
+  assert.equal(topic.edges[0].status, "verified");
+  assert.equal((await (await call(`/api/v1/edges/${edgeId}`)).json()).status, "verified");
+  assert.match((await (await call(`/api/v1/cards/${theory}/links`, { method: "POST", json: { cardId: fact, relation: "supports" } })).json()).error, /already tied/);
   assert.match(topic.summary.text, /Fact number one/);
 });
 
@@ -124,10 +147,15 @@ test("an appeal is triaged, and an upheld appeal takes the string down", async (
   const add = async (kind: string, title: string) =>
     (await (await call(`/api/v1/topics/${t.slug}/cards`, { method: "POST", json: { kind, title, source: { url: `https://example.org/${title.replace(/\W/g, "")}`, relation: "supports" } } })).json()).id as number;
   const theory = await add("theory", "Appealed theory"), fact = await add("fact", "Appealed fact");
+  const restore = slowVerifier(150);
   const tied = await (await call(`/api/v1/cards/${theory}/links`, { method: "POST", json: { cardId: fact, relation: "contradicts" } })).json();
-  assert.equal(tied.status, "verified"); // went through the verification pipeline
-  const edgeId = (await (await call(`/api/v1/topics/${t.slug}`)).json()).edges[0].id;
-  assert.equal((await (await call(`/api/v1/topics/${t.slug}`)).json()).edges[0].appealed, false);
+  assert.equal(tied.status, "pending"); // verification runs in the background
+  const edgeId = tied.id;
+  assert.equal((await call(`/api/v1/edges/${edgeId}/appeals`, { method: "POST", json: { reason: "Too early to appeal" } })).status, 409);
+  restore();
+  const board = await settled(t.slug);
+  assert.equal(board.edges[0].status, "verified"); // went through the verification pipeline
+  assert.equal(board.edges[0].appealed, false);
   assert.equal((await call(`/api/v1/edges/${edgeId}/appeals`, { method: "POST", json: { reason: "no" } })).status, 400); // reason required
   const res = await call(`/api/v1/edges/${edgeId}/appeals`, { method: "POST", json: { reason: "This fact is about something else" } });
   assert.equal(res.status, 201);

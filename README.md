@@ -275,7 +275,8 @@ erDiagram
     int from_card_id
     int to_card_id
     text relation
-    text status "verified|in_review"
+    text status "pending|verified|in_review|rejected"
+    text rationale
   }
   votes {
     int user_id PK
@@ -308,7 +309,7 @@ Rules the schema enforces:
 
 - **`verdict` and `status` are derived.** Only `refreshDerivedState()` writes them (see below).
 - **`appeals` survives the edge it targets.** It stores `edge_id` and both card ids as plain numbers. That is how a removed string stays removed: the tie tiers check appeal history.
-- **`edges.status = 'in_review'`** stores a string that the verifier escalated. It is hidden from the board until a reviewer decides.
+- **`edges.status`** tracks a string through verification (`pending`, `verified`, `in_review`, `rejected`). Rejected strings are hidden and kept only for their author's reason.
 - **Migrations are additive.** `db/index.ts` runs `schema.sql` (all `CREATE … IF NOT EXISTS`), then guarded `ALTER TABLE … ADD COLUMN` calls for columns added later.
 
 ### Verification pipeline (sources)
@@ -358,7 +359,7 @@ flowchart LR
   WK --> V4["verdict: weak"]
 ```
 
-Severity is assessed when a card is created. Today `assessSeverity` returns `low` for every card.
+Citing the same page twice on a card is refused with a 409, which says "already being checked" while the first citation has no result yet. Severity is assessed when a card is created. Today `assessSeverity` returns `low` for every card.
 
 ### Tying a fact (strings)
 
@@ -381,29 +382,39 @@ sequenceDiagram
   participant DB as SQLite
 
   U->>G: drag from the pin of card A, release on card B
-  G->>G: onConnectEnd → elementFromPoint → node id
-  G->>T: onConnectCards(A, B) → draft
-  T->>T: pick the fact as evidence (or show "Evidence has to be a fact")
+  G->>T: onConnectCards(A, B) → TiePanel opens
   U->>T: choose supports / contradicts → Tie them
   T->>R: { cardId: factId, relation }
   R->>S: tieFact()
-  S->>DB: structural checks
-  Note right of S: is a fact → 400<br/>not itself → 400<br/>same topic → 400<br/>not already tied → 409
-  S->>L: verifyLink()
-  L->>DB: tier 0: appealHistory (approved appeal on this pair, either direction?)
-  L->>L: tier 1: Verifier.check({ claim: card, passages: [fact] })
-  L-->>S: pass · fail · escalate
-  alt fail
+  S->>DB: structural checks (fact? not itself? same topic?)
+  S->>DB: any live string on this pair? → 409 "already tied" or "already being checked"
+  S->>L: deterministicCheck(): tier 0 appealHistory
+  alt refused by a cheap tier
     S-->>T: 422 "That tie didn't pass verification: …"
-  else pass
-    S->>DB: INSERT edges (status 'verified')
-    S-->>T: 201 { status: verified }
-  else escalate
-    S->>DB: INSERT edges (status 'in_review'), hidden from the board
-    S-->>T: 201 { status: in_review } → "waiting for review" note
+  else accepted for checking
+    S->>DB: INSERT edges (status 'pending')
+    S-->>T: 202 { id, status: pending } → panel closes
+    Note over T,G: the string is on the board at once, dashed and pulsing.<br/>Topic.tsx polls GET /topics/:slug every 1.5 s while any string is pending
+    S->>L: settle(): verifyLink() runs in the background (tier 0, then Verifier)
+    L-->>S: pass · fail · escalate · (crash → escalate)
+    S->>DB: UPDATE edges SET status = verified | in_review | rejected, rationale
+    opt rejected
+      S->>DB: INSERT submissions (kind 'tie', status rejected, reason)
+    end
   end
-  T->>R: reload topic (GET /topics/:slug)
+  T->>R: GET /edges/:id (author only) when a watched string vanishes → "didn't pass verification: …"
 ```
+
+A string's life, as the board shows it:
+
+| Status | On the board | Appealable |
+|---|---|---|
+| `pending` | dashed, pulsing | no |
+| `in_review` | dashed, pulsing (waiting on a human) | no |
+| `verified` | solid red | once |
+| `rejected` | gone (the reason is kept for its author, and a retry replaces it) | n/a |
+
+A server restart mid-check isn't a problem: `resumePendingTies()` re-runs every `pending` string at startup. Only `verified` strings feed the topic summary and the card page's linked list.
 
 To add a new cheap rule, append a `LinkTier` function to `deterministicTiers` in `verification/link.ts`. Each tier returns a verdict to stop the chain, or `null` to pass the tie up to the next tier.
 
@@ -418,8 +429,9 @@ Each string can be appealed **once**. After that, its ⚑ button is blurred and 
 
 ```mermaid
 stateDiagram-v2
-  [*] --> verified: tie passes verification
-  [*] --> tie_in_review: verifier escalates
+  [*] --> pending: tie accepted for checking
+  pending --> verified: verifier passes
+  pending --> tie_in_review: verifier escalates
   tie_in_review --> verified: reviewer approves (no UI yet)
   verified --> triage: POST /edges/:id/appeals
   triage --> removed: uphold (edge deleted in the same transaction)
@@ -521,7 +533,7 @@ Every path is under `/api`. Bodies are JSON unless noted. Write endpoints need a
 | POST | `/auth/login` | | Start a session |
 | POST | `/auth/logout` | | End the session |
 | GET | `/v1/topics?q=&filter=` | optional | List topics (`all`, `trending`, `recent`, `following`) |
-| GET | `/v1/topics/:slug` | optional | Board: topic, summary, cards (with votes), visible edges (with `appealed`) |
+| GET | `/v1/topics/:slug` | optional | Board: topic, summary, cards (with votes), edges (with `status` and `appealed`) |
 | GET | `/v1/cards/:id` | | Card detail: claim, sources with their latest check, linked cards |
 | GET | `/v1/documents/:id` | | Download a cited PDF |
 | GET | `/v1/search?q=` | | Topics and cards |
@@ -530,7 +542,8 @@ Every path is under `/api`. Bodies are JSON unless noted. Write endpoints need a
 | POST | `/v1/topics/:slug/cards` | ✓ | New card plus its first source; runs the pipeline and records a submission |
 | POST | `/v1/cards/:id/sources` | ✓ | Cite another source; runs the pipeline |
 | POST | `/v1/documents?name=` | ✓ | Upload a PDF (raw `application/pdf` body) |
-| POST | `/v1/cards/:id/links` | ✓ | Tie a fact to this card; runs the tie tiers |
+| POST | `/v1/cards/:id/links` | ✓ | Tie a fact to this card. Answers 202 `{ id, status: pending }`; verification finishes in the background |
+| GET | `/v1/edges/:id` | ✓ | Outcome and reason for a string you tied (author only) |
 | PUT | `/v1/cards/:id/vote` | ✓ | Vote `1`, `-1` or `0` |
 | POST | `/v1/edges/:id/appeals` | ✓ | Appeal a string |
 | GET | `/v1/me` | ✓ | Profile: submissions and follows |
@@ -583,6 +596,7 @@ Before scaling out, the in-memory rate limiter needs a shared store such as Redi
 | `WEB_ORIGINS` | `http://localhost:5273,http://127.0.0.1:5273` in dev | Extra origins allowed to send writes |
 | `APP_URL` | `http://localhost:5273` | Base URL for emailed links |
 | `WRITES_PER_MINUTE` | `20` | Write rate limit per IP (the tests set 1000) |
+| `PLACEHOLDER_LATENCY_MS` | `0` (`npm run dev` sets 2500) | Simulated model delay in the placeholder verifier, so pending strings are visible |
 
 ---
 

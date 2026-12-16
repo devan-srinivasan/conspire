@@ -56,12 +56,13 @@ function CardView({ data }: NodeProps<CardNode>) {
 
 function StringView({ sourceX, sourceY, targetX, targetY, data }: EdgeProps) {
   const [path] = getStraightPath({ sourceX, sourceY, targetX, targetY });
-  if (data?.over) return <path d={path} className="string string-over" fill="none" />;
+  const settled = (data?.status ?? "verified") === "verified"; // pending and in-review strings are dashed and pulse
+  if (data?.over) return <path d={path} className={settled ? "string string-over" : "string string-over string-pending"} fill="none" />;
   // A wide invisible stroke makes the string easy to hover and click; hovering makes the red one glow.
   return (
     <g className={data?.appealing ? "string-group string-appealing" : "string-group"}>
-      <path d={path} className="string" fill="none" />
-      {!data?.appealed && <path d={path} className="string-hit" fill="none"><title>Click to appeal this string</title></path>}
+      <path d={path} className={settled ? "string" : "string string-pending"} fill="none" />
+      {settled && !data?.appealed && <path d={path} className="string-hit" fill="none"><title>Click to appeal this string</title></path>}
     </g>
   );
 }
@@ -179,7 +180,7 @@ function Board({ cards, allCards, edges, selectedId, candidates, onCardClick, ap
     const shown = new Set(cards.map((c) => c.id));
     return edges.filter((e) => shown.has(e.from) && shown.has(e.to)).flatMap((e): FlowEdge[] => {
       const base = { source: String(e.from), target: String(e.to), sourceHandle: "s", targetHandle: "t", type: "string", selectable: false, focusable: false };
-      return [{ ...base, id: `s${e.id}`, data: { edgeId: e.id, appealing: e.id === appealId, appealed: e.appealed } }, { ...base, id: `s${e.id}-over`, zIndex: 10, data: { over: true } }];
+      return [{ ...base, id: `s${e.id}`, data: { edgeId: e.id, appealing: e.id === appealId, appealed: e.appealed, status: e.status } }, { ...base, id: `s${e.id}-over`, zIndex: 10, data: { over: true, status: e.status } }];
     });
   }, [cards, edges, appealId]);
 

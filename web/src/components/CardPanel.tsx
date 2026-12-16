@@ -2,20 +2,19 @@ import { Link } from "react-router-dom";
 import { useAuth } from "../auth";
 import { useApi } from "../hooks";
 import { formatEventDate } from "../labels";
-import type { CardDetail, Relation } from "../types";
+import type { CardDetail, EdgeStatus, Relation } from "../types";
 import { AddEvidence } from "./AddEvidence";
 import { KindTag, VerdictBadge } from "./Tags";
 
 export type LinkRelation = Exclude<Relation, "context">;
 /** A string on the board, described for people: the fact, how it bears on the card, and the card. */
-export interface Tie { edgeId: number; fromId: number; toId: number; factTitle: string; cardTitle: string; relation: string; appealed: boolean }
+export interface Tie { edgeId: number; fromId: number; toId: number; factTitle: string; cardTitle: string; relation: string; appealed: boolean; status: EdgeStatus }
 interface Props {
   id: number;
   version: number; // bump to refetch after the board changed
   linking: LinkRelation | null;
   onLinking: (r: LinkRelation | null) => void;
   linkError: string | null;
-  linkNote: string | null;
   /** Strings touching this card. */
   ties: Tie[];
   appealId: number | null;
@@ -25,7 +24,7 @@ interface Props {
 }
 
 /** A compact card view that floats over the board: read it, cite more evidence, or tie a fact to it. */
-export function CardPanel({ id, version, linking, onLinking, linkError, linkNote, ties, appealId, onAppeal, onChanged, onClose }: Props) {
+export function CardPanel({ id, version, linking, onLinking, linkError, ties, appealId, onAppeal, onChanged, onClose }: Props) {
   const { user } = useAuth();
   const { data, error, reload } = useApi<CardDetail>(`/v1/cards/${id}?v=${version}`);
   const changed = () => { reload(); onChanged(); };
@@ -59,13 +58,13 @@ export function CardPanel({ id, version, linking, onLinking, linkError, linkNote
                 {ties.map((t) => (
                   <li key={t.edgeId}>
                     <span className="tie-title">{t.fromId === id ? t.cardTitle : t.factTitle} <span className="muted">· {t.fromId === id ? `this ${t.relation === "supports" ? "supports" : "contradicts"} it` : t.relation}</span></span>
-                    {user && <button className={`appeal-btn${t.edgeId === appealId ? " on" : ""}`} disabled={t.appealed} onClick={() => onAppeal(t.edgeId)} aria-label="Appeal this connection" title={t.appealed ? "Already appealed" : "Appeal this connection"}>⚑</button>}
+                    {t.status !== "verified" ? <span className="muted tie-pending">{t.status === "pending" ? "checking…" : "in review"}</span>
+                      : user && <button className={`appeal-btn${t.edgeId === appealId ? " on" : ""}`} disabled={t.appealed} onClick={() => onAppeal(t.edgeId)} aria-label="Appeal this connection" title={t.appealed ? "Already appealed" : "Appeal this connection"}>⚑</button>}
                   </li>
                 ))}
               </ul>
             </>
           )}
-          {linkNote && !linking && <p className="notice" role="status">{linkNote}</p>}
 
           {user ? (
             <div className="hud-actions">

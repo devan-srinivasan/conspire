@@ -31,7 +31,6 @@ const newCard = z.object({
   summary: text(500).optional(),
   eventAt: z.string().regex(/^\d{4}(-\d{2}(-\d{2})?)?$/, "Use YYYY, YYYY-MM or YYYY-MM-DD").optional().or(z.literal("").transform(() => undefined)),
   source: sourceSchema,
-  tiedTo: z.array(z.object({ cardId: z.number().int(), relation: z.enum(["supports", "contradicts", "related"]) })).max(10).optional(),
 });
 
 const id = (v: string) => {
@@ -111,10 +110,20 @@ export function apiRoutes(db: DB) {
     res.status(201).json({ id: storeDocument(db, data, name, req.user!.id) });
   });
 
-  // Tie an existing fact to this card with a string. Only facts can be picked as evidence.
-  router.post("/cards/:id/links", async (req, res) => {
+  // Tie an existing fact to this card with a string. Only facts can be picked as evidence. Cheap rules
+  // answer at once; the verifier then runs in the background while the string shows as pending.
+  router.post("/cards/:id/links", (req, res) => {
     const { cardId: factId, relation } = parse(newLink, req.body);
-    res.status(201).json(await tieFact(db, { factId, cardId: id(String(req.params.id)), relation }, req.user!.id));
+    const tie = tieFact(db, { factId, cardId: id(String(req.params.id)), relation }, req.user!.id);
+    tie.settled.catch((e) => console.error(e));
+    res.status(202).json({ id: tie.id, status: "pending" });
+  });
+
+  // How a string you tied came out (poll while it is pending). Only its author can read the reason.
+  router.get("/edges/:id", (req, res) => {
+    const edge = db.prepare("SELECT status, rationale FROM edges WHERE id = ? AND created_by = ?").get(id(String(req.params.id)), req.user!.id);
+    if (!edge) throw new HttpError(404, "Not found");
+    res.json(edge);
   });
 
   router.put("/cards/:id/vote", (req, res) => {
@@ -134,9 +143,6 @@ export function apiRoutes(db: DB) {
   router.post("/topics/:slug/cards", async (req, res) => {
     const input = parse(newCard, req.body);
     const tid = topicId(String(req.params.slug));
-    for (const tie of input.tiedTo ?? []) {
-      if (!db.prepare("SELECT 1 FROM card_topics WHERE topic_id = ? AND card_id = ?").get(tid, tie.cardId)) throw new HttpError(400, "Tied card is not on this topic");
-    }
     const { cardId, outcome } = await createCard(db, { ...input, topicId: tid, userId: req.user!.id });
     const status = outcome?.passed === false ? "rejected" : outcome?.inReview ? "in_review" : "accepted";
     db.prepare("INSERT INTO submissions (user_id, card_id, topic_id, title, kind, status, reason) VALUES (?, ?, ?, ?, ?, ?, ?)").run(

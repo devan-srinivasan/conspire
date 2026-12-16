@@ -61,10 +61,10 @@ export function getTopic(db: DB, slug: string, userId?: number) {
     .all(userId ?? -1, topic.id) as any[];
   const edges = db
     .prepare(
-      `SELECT e.id, e.from_card_id AS "from", e.to_card_id AS "to", e.relation,
+      `SELECT e.id, e.from_card_id AS "from", e.to_card_id AS "to", e.relation, e.status,
          EXISTS (SELECT 1 FROM appeals a WHERE a.edge_id = e.id) AS appealed
        FROM edges e
-       WHERE e.status = 'verified'
+       WHERE e.status IN ('pending', 'verified', 'in_review')
          AND e.from_card_id IN (SELECT card_id FROM card_topics WHERE topic_id = ?)
          AND e.to_card_id IN (SELECT card_id FROM card_topics WHERE topic_id = ?)`,
     )
@@ -72,7 +72,7 @@ export function getTopic(db: DB, slug: string, userId?: number) {
   const { followers } = db.prepare("SELECT COUNT(*) AS followers FROM follows WHERE topic_id = ?").get(topic.id) as any;
   const following = userId ? !!db.prepare("SELECT 1 FROM follows WHERE user_id = ? AND topic_id = ?").get(userId, topic.id) : false;
   const { id: _id, ...publicTopic } = topic;
-  return { topic: publicTopic, followers, following, summary: summarizeTopic(cards, edges as any), cards, edges: (edges as any[]).map((e) => ({ ...e, appealed: !!e.appealed })) };
+  return { topic: publicTopic, followers, following, summary: summarizeTopic(cards, (edges as any[]).filter((e) => e.status === "verified")), cards, edges: (edges as any[]).map((e) => ({ ...e, appealed: !!e.appealed })) };
 }
 
 export function getCard(db: DB, id: number) {
@@ -96,7 +96,7 @@ export function getCard(db: DB, id: number) {
       `SELECT c.id, c.kind, c.title, c.verdict, e.relation,
          (SELECT COUNT(*) FROM claims cl JOIN claim_sources cs ON cs.claim_id = cl.id WHERE cl.card_id = c.id) AS sourceCount
        FROM edges e JOIN cards c ON c.id = CASE WHEN e.from_card_id = ? THEN e.to_card_id ELSE e.from_card_id END
-       WHERE e.from_card_id = ? OR e.to_card_id = ?`,
+       WHERE e.status = 'verified' AND (e.from_card_id = ? OR e.to_card_id = ?)`,
     )
     .all(id, id, id);
   const topic = db

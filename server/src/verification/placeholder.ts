@@ -1,3 +1,4 @@
+import { config } from "../config.js";
 import type { Verifier } from "./types.js";
 
 /**
@@ -8,6 +9,7 @@ import type { Verifier } from "./types.js";
 export const approveAllVerifier: Verifier = {
   name: "placeholder-approve-all",
   async check({ declaredRelation }) {
+    if (config.placeholderLatencyMs) await new Promise((r) => setTimeout(r, config.placeholderLatencyMs));
     return {
       relation: declaredRelation === "contradicts" ? "contradicts" : "supports",
       confidence: 1,

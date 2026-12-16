@@ -1,5 +1,7 @@
 export const config = {
   writesPerMinute: Number(process.env.WRITES_PER_MINUTE ?? 20),
+  /** Simulated model delay in the placeholder verifier, so "pending" is visible in dev. Real models make this moot. */
+  placeholderLatencyMs: Number(process.env.PLACEHOLDER_LATENCY_MS ?? 0),
   port: Number(process.env.PORT ?? 3001),
   isProd: process.env.NODE_ENV === "production",
   dbPath: process.env.DB_PATH ?? "data/redstring.db",

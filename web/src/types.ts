@@ -12,7 +12,9 @@ export interface BoardCard {
   verdict: Verdict; sourceCount: number;
   upvotes: number; downvotes: number; myVote: 1 | -1 | 0;
 }
-export interface Edge { id: number; from: number; to: number; relation: string; appealed: boolean }
+/** `pending` while the verifier works, `in_review` while a human does; only `verified` strings can be appealed. */
+export type EdgeStatus = "pending" | "verified" | "in_review";
+export interface Edge { id: number; from: number; to: number; relation: string; appealed: boolean; status: EdgeStatus }
 export interface TopicDetail {
   topic: { slug: string; title: string; description: string; updated_at: string };
   followers: number; following: boolean; summary: { text: string; placeholder: boolean } | null;
